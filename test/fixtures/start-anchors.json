@@ -1,0 +1,80 @@
+[
+  {
+    "blockNumber": "4429344",
+    "timestamp": "2026-07-08T14:30:35.000Z",
+    "quoteFirst": false,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "27032740",
+    "timestamp": "2026-08-03T19:59:51.000Z",
+    "quoteFirst": false,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "10379084",
+    "timestamp": "2026-07-15T12:05:23.000Z",
+    "quoteFirst": false,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "8386390",
+    "timestamp": "2026-07-13T04:39:15.000Z",
+    "quoteFirst": false,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "2670479",
+    "timestamp": "2026-07-05T06:18:59.000Z",
+    "quoteFirst": false,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "1572284",
+    "timestamp": "2026-07-02T23:18:01.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "8379983",
+    "timestamp": "2026-07-13T04:28:32.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "9324812",
+    "timestamp": "2026-07-14T06:46:59.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "6937031",
+    "timestamp": "2026-07-11T12:18:48.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "1576460",
+    "timestamp": "2026-07-02T23:28:11.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "13418254",
+    "timestamp": "2026-07-19T00:40:58.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "12971135",
+    "timestamp": "2026-07-18T12:13:12.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  },
+  {
+    "blockNumber": "3812289",
+    "timestamp": "2026-07-07T20:45:52.000Z",
+    "quoteFirst": true,
+    "decimals": 18
+  }
+]
