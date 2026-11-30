@@ -77,6 +77,12 @@ the configured PoolKeys and PoolIds. The root and members bind the exact
 compressed length, range and hashes consumed by readers. A publisher uploads
 the selected assets and writes the root last.
 
+To resume a pending manual repair before root selection, use the recorded
+asset, PoolId, exact block and UTC bounds, and the same market configuration.
+An incompatible request preserves the pending publication. If the repair's
+next root is already selected and the publication record remains, retrying
+the same repair completes cleanup without another RPC read or publication.
+
 Canonical 1-minute candles contain exact rational OHLC in USDC per ETH,
 raw volumes on both sides, trade count and first and last Swap positions.
 The archived resolutions are `1m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`,
