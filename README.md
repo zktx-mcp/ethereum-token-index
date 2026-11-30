@@ -24,11 +24,15 @@ Neither test establishes coverage of a live historical range.
 `0x0000000000000000000000000000000000000000` for native ETH. The quote is
 Ethereum USDC at `0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48`. The initial
 collection anchor is an observed active block, 26,521,155 at 2026-11-29
-13:17:11 UTC. The initial scan begins at the UTC minute containing that anchor
-and derives coverage from the ranges actually queried.
+13:17:11 UTC. Its UTC minute sets the earliest eligible coverage for the
+pool. The first scan takes up to 15 minutes ending at the latest complete
+finalized minute, within one UTC day and subject to the anchor and retention
+limits. Later history collection works backward as far as those limits
+allow. Coverage records the ranges actually queried.
 
-Set `INDEX_RPC_URL` to an approved Ethereum Mainnet HTTPS endpoint before
-collecting. Optional fallback URLs use `INDEX_RPC_FALLBACK_URL_0` and
+The `primaryRpcUrl` setting in [`collector/index-settings.mjs`](collector/index-settings.mjs)
+is the default Ethereum Mainnet RPC. To use another approved HTTPS endpoint
+for a run, set `INDEX_RPC_URL` to that URL. Optional fallbacks use `INDEX_RPC_FALLBACK_URL_0` and
 `INDEX_RPC_FALLBACK_URL_1`, in that order. Chain identity and finalized-block
 reads are verified by the collector. Use direct HTTPS URLs: RPC requests
 refuse redirects. The endpoint configuration is external to the archive.
@@ -46,6 +50,21 @@ the selected base-state index for deterministic reads. The CLI also accepts
 `--store github --repository OWNER/REPO` for an Ethereum-only publication.
 Writing there requires authorized publisher credentials and one serialized
 writer. The local directory path is the initial verification surface.
+
+The [market-data workflow](.github/workflows/ethereum-market-data.yml) uses
+the default endpoint when the repository secret `INDEX_RPC_URL` is unset.
+Set that secret to use an approved endpoint that contains a credential. The
+workflow runs scheduled collection and accepts manual collection or repair,
+publishing to this Ethereum repository's Releases.
+
+## Add another chain
+
+Start with a separate copy of the [Robinhood collector](https://github.com/zktx-mcp/robinhood-stock-token-index).
+Its README section **Configure a copy for another chain** covers the chain,
+PoolManager, quote token, archive format and default RPC in
+`collector/index-settings.mjs`. Set the copy's markets in
+`registry/market-data.json`. Point its workflow at its own Releases and use a
+separate local index directory.
 
 ## Archive contract
 

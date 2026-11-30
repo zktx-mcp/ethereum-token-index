@@ -55,8 +55,12 @@ test("the CLI owns one shared collection target and exact read and repair inputs
   assert.throws(() => parseArguments(["collect", "--store", "github", "--repository", "owner/index", "--root", "/tmp/index"]), /cannot cross/);
 });
 
-test("RPC endpoints require a configured primary and accept two ordered fallback URLs", () => {
-  assert.throws(() => selectRpcUrls({}), /INDEX_RPC_URL is required/);
+test("RPC endpoints default to PublicNode and accept a primary override and ordered fallbacks", () => {
+  assert.deepEqual(selectRpcUrls({}), ["https://ethereum-rpc.publicnode.com/"]);
+  assert.deepEqual(selectRpcUrls({
+    INDEX_RPC_URL: "",
+    INDEX_RPC_FALLBACK_URL_0: "https://fallback.example/key",
+  }), ["https://ethereum-rpc.publicnode.com/", "https://fallback.example/key"]);
   assert.deepEqual(selectRpcUrls({INDEX_RPC_URL:"https://primary.example"}), ["https://primary.example/"]);
   assert.deepEqual(selectRpcUrls({
     INDEX_RPC_URL: "https://primary.example",
@@ -73,6 +77,7 @@ test("RPC endpoints require a configured primary and accept two ordered fallback
     INDEX_RPC_URL: "https://primary.example",
     INDEX_RPC_EXTRA: "https://extra.example",
   }), /unsupported/);
+  assert.throws(() => selectRpcUrls({ INDEX_RPC_URL: "http://primary.example" }), /HTTPS/);
 });
 
 test("read and verify report no selected root without claiming physical storage is empty", async () => {

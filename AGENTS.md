@@ -8,9 +8,11 @@ contract.
 - This index records finalized Ethereum Mainnet Uniswap V4 Swap events for
   configured markets quoted by Ethereum USDC. The registry defines the exact
   chain, PoolManager, currency units, PoolKey and PoolId.
-- The registry's start anchor is an observed active block. The collector starts
-  at the first block of its UTC minute. An anchor does not establish a pool's
-  creation time or earlier coverage.
+- The registry's start anchor is an observed active block. Its UTC minute is
+  the earliest eligible coverage boundary. Initial collection starts with
+  the most recent complete finalized window subject to the anchor and
+  retention limits. An anchor does not establish a pool's creation time or
+  earlier coverage.
 - The collector owns request admission, event position and identity, exact
   candle arithmetic, logical files, selected-root publication and verification.
   Storage owns physical asset handling. Consumers own chart projections.
@@ -23,8 +25,9 @@ contract.
   and content hashes. A writer publishes components before selecting a root.
   Retain exact replay and recovery authority across interrupted writes. Run
   one writer per destination. Retain existing byte and retry bounds.
-- Collect and repair require an explicit HTTPS RPC URL. Read and verify only
-  consume stored data. Real RPC use and GitHub publishing use the approved
+- Collect and repair use the configured default Ethereum Mainnet HTTPS RPC or
+  an explicit override. Read and verify only consume stored data. Real RPC use
+  and GitHub publishing use the approved
   providers, credentials and scope for those operations. Tests use local
   fixtures and may not make external requests.
 - Keep Ethereum and other chains in separate catalogs and storage locations.

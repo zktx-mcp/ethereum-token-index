@@ -3,6 +3,7 @@
 import { pathToFileURL } from "node:url";
 
 import { isCanonicalAddress, isCanonicalBytes32 } from "./collector/hex-data.mjs";
+import { primaryRpcUrl } from "./collector/index-settings.mjs";
 import { maximumMarketDataAssetBytes } from "./collector/market-data-assets.mjs";
 import { loadMarketDataConfiguration } from "./collector/market-data-configuration.mjs";
 import {
@@ -46,8 +47,11 @@ export function selectRpcUrls(environment) {
       throw new Error("RPC environment contains an unsupported setting.");
     }
   }
-  if (!environment.INDEX_RPC_URL) throw new Error("INDEX_RPC_URL is required for Ethereum collection.");
-  const values = [validateRpcUrl(environment.INDEX_RPC_URL, "INDEX_RPC_URL")];
+  const configuredPrimary = environment.INDEX_RPC_URL;
+  const primary = configuredPrimary === undefined || configuredPrimary === ""
+    ? validateRpcUrl(primaryRpcUrl, "Default primary RPC URL")
+    : validateRpcUrl(configuredPrimary, "INDEX_RPC_URL");
+  const values = [primary];
   let missing = false;
   for (const name of rpcFallbackEnvironmentNames) {
     const value = environment[name];
