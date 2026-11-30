@@ -59,7 +59,7 @@ publishing to this Ethereum repository's Releases.
 
 ## Add another chain
 
-Start with a separate copy of the [Robinhood collector](https://github.com/zktx-mcp/robinhood-stock-token-index).
+Start with a separate copy of the [Robinhood collector](https://github.com/zktx-mcp/robinhood-token-index).
 Its README section **Configure a copy for another chain** covers the chain,
 PoolManager, quote token, archive format and default RPC in
 `collector/index-settings.mjs`. Set the copy's markets in
