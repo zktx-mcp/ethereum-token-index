@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { decodeMarketDataConfiguration, marketDataChainId, marketDataPoolManagerAddress, marketDataQuoteAddress, marketDataQuoteDecimals } from "../collector/market-data-configuration.mjs";
+import { decodeMarketDataConfiguration } from "../collector/market-data-configuration.mjs";
+import { indexProfile } from "../collector/index-settings.mjs";
 import { derivePoolId } from "../collector/pool-key.mjs";
 
 export async function loadFixtureConfiguration() {
@@ -8,8 +9,8 @@ export async function loadFixtureConfiguration() {
   for (const [index, { decimals, quoteFirst, ...startAnchor }] of anchors.entries()) {
     const base = quoteFirst ? `0xf${index.toString(16).padStart(39,"0")}` : `0x${index.toString(16).padStart(40,"0")}`;
     const poolKey = {
-      currency0: quoteFirst ? marketDataQuoteAddress : base,
-      currency1: quoteFirst ? base : marketDataQuoteAddress,
+      currency0: quoteFirst ? indexProfile.quoteAddress : base,
+      currency1: quoteFirst ? base : indexProfile.quoteAddress,
       tickSpacing: 10,
       fee: 500,
       hooks: `0x${"0".repeat(40)}`,
@@ -17,8 +18,8 @@ export async function loadFixtureConfiguration() {
     baseCurrencies[base] = {decimals, startAnchor, poolKey, poolId:derivePoolId(poolKey), symbol:`Fixture ${index}`};
   }
   return decodeMarketDataConfiguration(marketDataConfigurationBytes({
-    baseCurrencies, chainId:marketDataChainId, poolManager:marketDataPoolManagerAddress,
-    quoteAddress:marketDataQuoteAddress, quoteDecimals:marketDataQuoteDecimals,
+    baseCurrencies, chainId:indexProfile.chainId, poolManager:indexProfile.poolManager,
+    quoteAddress:indexProfile.quoteAddress, quoteDecimals:indexProfile.quoteDecimals,
   }));
 }
 

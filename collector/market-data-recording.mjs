@@ -25,8 +25,7 @@ import {
   validateBaseStateProgress,
   validateCoverageSequence,
   validatePublicationRecord,
-  validateSelectedRoot,
-  marketDataFormatRevision,
+  createSelectedRoot,
 } from "./market-data-files.mjs";
 import { parseUtcInstant, subtractUtcCalendarMonths } from "./utc-time.mjs";
 import { sharedCollectionSliceSeconds } from "./shared-collection-plan.mjs";
@@ -435,22 +434,16 @@ export function buildInitialMarketDataRecording({
     previousAssets: [],
     transition,
   });
-  const root = validateSelectedRoot({
+  const root = createSelectedRoot({
     assets: membership.nextAssets,
     baseCurrencies: Object.fromEntries(configuration.bases.map((base) => [
       base.baseCurrencyAddress,
       stateReferences.get(baseStateLogicalId(base.baseCurrencyAddress)),
     ])),
     currentUntil: oneCurrentBoundary(collectionResult.bases),
-    chainId: configuration.chainId,
-    finalizedBlock: collectionResult.finalizedBlock,
-    formatRevision: marketDataFormatRevision,
-    poolManager: configuration.poolManager,
     publicationSequence: 1,
     resolutions: candleResolutionCatalog,
-    quoteAddress: configuration.quoteAddress,
-    quoteDecimals: configuration.quoteDecimals,
-  }, configuration);
+  }, configuration, collectionResult.finalizedBlock);
   const encodedRoot = encodeArtifact(root);
   const nextRoot = rootAssetIdentity(root.publicationSequence, encodedRoot.gzipBytes);
   const publicationRecord = validatePublicationRecord({
@@ -963,22 +956,16 @@ export async function buildNextMarketDataRecording({
     previousAssets: selected.root.assets,
     transition,
   });
-  const root = validateSelectedRoot({
+  const root = createSelectedRoot({
     assets: membership.nextAssets,
     baseCurrencies: Object.fromEntries([...nextStateValues].map(([address]) => [
       address,
       stateReferences.get(baseStateLogicalId(address)) ?? selected.root.baseCurrencies[address],
     ])),
     currentUntil: nextCurrentUntil,
-    chainId: configuration.chainId,
-    finalizedBlock: collectionResult.finalizedBlock,
-    formatRevision: marketDataFormatRevision,
-    poolManager: configuration.poolManager,
     publicationSequence: selected.root.publicationSequence + 1,
     resolutions: candleResolutionCatalog,
-    quoteAddress: configuration.quoteAddress,
-    quoteDecimals: configuration.quoteDecimals,
-  }, configuration);
+  }, configuration, collectionResult.finalizedBlock);
   const encodedRoot = encodeArtifact(root);
   const nextRoot = rootAssetIdentity(root.publicationSequence, encodedRoot.gzipBytes);
   const publicationRecord = validatePublicationRecord({

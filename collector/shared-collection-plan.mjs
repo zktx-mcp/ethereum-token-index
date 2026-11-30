@@ -446,7 +446,7 @@ export function planSharedCollectionPhase({ configuration, state: stateValue, ta
       startAnchorMinute < target.timestamp
       && BigInt(base.startAnchor.blockNumber) > BigInt(target.blockNumber)
     ) {
-      reject(`Base currency ${base.baseCurrencyAddress} start anchor block exceeds its target.`);
+      reject(`Base currency ${base.baseCurrencyAddress} ${configuration.profile.format.anchorLabel} block exceeds its target.`);
     }
     const fromTimestamp = maximumTimestamp(
       new Date(initialUntilTime - maximumSliceMilliseconds).toISOString(),

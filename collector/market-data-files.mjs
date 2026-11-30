@@ -277,19 +277,41 @@ function selectedLogicalIds(assets) {
   return new Map(assets.flatMap((asset) => asset.logicalIds.map((logicalId) => [logicalId, asset.sha256])));
 }
 
-export const marketDataFormatRevision = 1;
+export function createSelectedRoot(fields, configuration, finalizedBlock) {
+  const { format } = configuration.profile;
+  const header = format.revision === null ? {} : {
+    chainId: configuration.chainId,
+    finalizedBlock,
+    formatRevision: format.revision,
+  };
+  return validateSelectedRoot({
+    ...fields,
+    ...header,
+    poolManager: configuration.poolManager,
+    [format.quoteAddressKey]: configuration.quoteAddress,
+    [format.quoteDecimalsKey]: configuration.quoteDecimals,
+  }, configuration);
+}
 
 export function validateSelectedRoot(value, configuration) {
-  exactKeys(value, ["assets", "baseCurrencies", "chainId", "currentUntil", "finalizedBlock", "formatRevision", "poolManager", "publicationSequence", "resolutions", "quoteAddress", "quoteDecimals"], "Selected root");
+  const { format } = configuration.profile;
+  const keys = ["assets", "baseCurrencies", "currentUntil", "poolManager", "publicationSequence", "resolutions", format.quoteAddressKey, format.quoteDecimalsKey];
+  if (format.revision !== null) keys.push("chainId", "finalizedBlock", "formatRevision");
+  exactKeys(value, keys, "Selected root");
   positiveInteger(value.publicationSequence, "Root publication sequence");
   validateCollectionBoundary(value.currentUntil, "Root currentUntil");
-  validateFinalizedBlock(value.finalizedBlock);
-  if (BigInt(value.currentUntil.blockNumber) > BigInt(value.finalizedBlock.blockNumber)
-    || value.currentUntil.timestamp > value.finalizedBlock.timestamp) {
-    throw new Error("Selected root coverage exceeds its finalized block.");
+  if (format.revision !== null) {
+    validateFinalizedBlock(value.finalizedBlock);
+    if (BigInt(value.currentUntil.blockNumber) > BigInt(value.finalizedBlock.blockNumber)
+      || value.currentUntil.timestamp > value.finalizedBlock.timestamp) {
+      throw new Error("Selected root coverage exceeds its finalized block.");
+    }
+    if (value.formatRevision !== format.revision || value.chainId !== configuration.chainId) {
+      throw new Error("Selected root global facts are invalid.");
+    }
   }
-  if (value.formatRevision !== marketDataFormatRevision || value.chainId !== configuration.chainId
-    || value.poolManager !== configuration.poolManager || value.quoteAddress !== configuration.quoteAddress || value.quoteDecimals !== configuration.quoteDecimals) {
+  if (value.poolManager !== configuration.poolManager || value[format.quoteAddressKey] !== configuration.quoteAddress
+    || value[format.quoteDecimalsKey] !== configuration.quoteDecimals) {
     throw new Error("Selected root global facts are invalid.");
   }
   validateResolutionCatalog(value.resolutions);
@@ -354,8 +376,7 @@ export function validatePublicationRecord(value) {
   return value;
 }
 
-function validateLogicalFileIdentity(logicalId, value, configuration) {
-  const identity = parseMarketDataLogicalId(logicalId);
+function validateLogicalFileIdentity(identity, value, configuration) {
   if (identity.kind === "day") {
     const admitted = validateBaseDayFile(value);
     if (admitted.baseCurrencyAddress !== identity.baseCurrencyAddress || admitted.day !== identity.period) {
@@ -383,8 +404,12 @@ function validateLogicalFileIdentity(logicalId, value, configuration) {
 }
 
 export function encodeMarketDataLogicalFile(logicalId, value, configuration) {
-  validateLogicalFileIdentity(logicalId, value, configuration);
-  const encoded = encodeArtifact(value);
+  const identity = parseMarketDataLogicalId(logicalId);
+  validateLogicalFileIdentity(identity, value, configuration);
+  const wireValue = identity.kind === "state"
+    ? projectPoolAnchors(value, "startAnchor", configuration.profile.format.anchorKey)
+    : value;
+  const encoded = encodeArtifact(wireValue);
   return Object.freeze({
     gzipBytes: encoded.gzipBytes,
     gzipSha256: encoded.gzipSha256,
@@ -394,10 +419,17 @@ export function encodeMarketDataLogicalFile(logicalId, value, configuration) {
   });
 }
 
-export function decodeMarketDataLogicalFile(logicalId, gzipBytes, maximumBytes, configuration) {
-  const decoded = decodeArtifact(gzipBytes, maximumBytes);
-  validateLogicalFileIdentity(logicalId, decoded.value, configuration);
-  return decoded;
+function projectPoolAnchors(value, sourceKey, targetKey) {
+  if (sourceKey === targetKey) return value;
+  if (value?.pools === null || typeof value?.pools !== "object" || Array.isArray(value.pools)) {
+    throw new Error("Base state pools are invalid.");
+  }
+  const pools = Object.fromEntries(Object.entries(value.pools).map(([poolId, facts]) => {
+    exactKeys(facts, ["historyFrom", "poolKey", "sourceFrom", sourceKey], "Base state PoolId facts");
+    const { [sourceKey]: anchor, ...rest } = facts;
+    return [poolId, { ...rest, [targetKey]: anchor }];
+  }));
+  return { ...value, pools };
 }
 
 export function rootAssetIdentity(sequence, gzipBytes) {
@@ -434,9 +466,13 @@ export function decodeStoredMember(reference, gzipBytes, maximumBytes, configura
   if (!Buffer.isBuffer(gzipBytes) || gzipBytes.byteLength !== reference.until - reference.from || sha256Hex(gzipBytes) !== reference.gzipSha256) {
     throw new Error("Stored member gzip identity is invalid.");
   }
-  const decoded = decodeMarketDataLogicalFile(reference.logicalId, gzipBytes, maximumBytes, configuration);
+  const decoded = decodeArtifact(gzipBytes, maximumBytes);
   if (decoded.jsonBytes.byteLength !== reference.jsonBytes || decoded.jsonSha256 !== reference.jsonSha256) throw new Error("Stored member JSON identity is invalid.");
-  return decoded.value;
+  const identity = parseMarketDataLogicalId(reference.logicalId);
+  const value = identity.kind === "state"
+    ? projectPoolAnchors(decoded.value, configuration.profile.format.anchorKey, "startAnchor")
+    : decoded.value;
+  return validateLogicalFileIdentity(identity, value, configuration);
 }
 
 export function projectPhysicalIdentities(entries) {

@@ -1,21 +1,17 @@
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 
 import { sha256Hex } from "./canonical.mjs";
 import { isCanonicalAddress } from "./hex-data.mjs";
+import { requireIndexProfile } from "./index-profile.mjs";
+import { indexProfile } from "./index-settings.mjs";
 import { admitPoolKey } from "./pool-key.mjs";
 import { parseUtcInstant } from "./utc-time.mjs";
 
-export const marketDataChainId = "eip155:1";
-export const marketDataNumericChainId = 1;
 export const marketDataFinalityTag = "finalized";
-export const marketDataPoolManagerAddress = "0x000000000004444c5dc75cb358380d2e3de08a90";
-export const marketDataQuoteAddress = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
-export const marketDataQuoteDecimals = 6;
 export const marketDataSwapTopic = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
 export const nativeEthAddress = "0x0000000000000000000000000000000000000000";
 
-const configurationUrl = new URL("../registry/market-data.json", import.meta.url);
+const registryPath = new URL("../registry/market-data.json", import.meta.url);
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const unsignedDecimalPattern = /^(?:0|[1-9][0-9]*)$/u;
 
@@ -82,15 +78,21 @@ function immutableJson(value) {
   return value;
 }
 
-function validateMarketDataConfiguration(value) {
-  exactKeys(value, ["baseCurrencies", "chainId", "poolManager", "quoteAddress", "quoteDecimals"], "Market-data configuration");
-  if (value.chainId !== marketDataChainId) reject("Market-data configuration must use Ethereum Mainnet.");
-  if (value.quoteAddress !== marketDataQuoteAddress) reject("Market-data quote address must be Ethereum USDC.");
-  if (value.poolManager !== marketDataPoolManagerAddress) {
+function validateMarketDataConfiguration(value, profile) {
+  const { format } = profile;
+  const registryKeys = ["baseCurrencies", "poolManager", format.quoteDecimalsKey];
+  if (format.revision !== null) registryKeys.push("chainId", format.quoteAddressKey);
+  exactKeys(value, registryKeys, "Market-data configuration");
+  if (format.revision !== null) {
+    if (value.chainId !== profile.chainId) reject("Market-data configuration chain does not match the index profile.");
+    if (value[format.quoteAddressKey] !== profile.quoteAddress) reject("Market-data quote address does not match the index profile.");
+  }
+  if (value.poolManager !== profile.poolManager) {
     reject("Market-data PoolManager does not equal the fixed PoolManager.");
   }
-  if (value.quoteDecimals !== marketDataQuoteDecimals) {
-    reject("Market-data USDC decimals do not equal the fixed USDC decimals.");
+  if (value[format.quoteDecimalsKey] !== profile.quoteDecimals) {
+    const quote = format.quoteSymbol ?? "quote currency";
+    reject(`Market-data ${quote} decimals do not equal the fixed ${quote} decimals.`);
   }
   if (
     value.baseCurrencies === null
@@ -103,12 +105,12 @@ function validateMarketDataConfiguration(value) {
   if (records.length === 0) reject("Market-data configuration must contain a base currency.");
   const poolIds = new Set();
   const bases = records.map(([baseCurrencyAddress, record]) => {
-    if (!isCanonicalAddress(baseCurrencyAddress) || baseCurrencyAddress === marketDataQuoteAddress) {
+    if (!isCanonicalAddress(baseCurrencyAddress) || baseCurrencyAddress === profile.quoteAddress) {
       reject("Market-data base currency address is invalid.");
     }
     exactKeys(
       record,
-      ["decimals", "startAnchor", "poolId", "poolKey", "symbol"],
+      ["decimals", format.anchorKey, "poolId", "poolKey", "symbol"],
       `Base currency ${baseCurrencyAddress}`,
     );
     const baseDecimals = decimals(record.decimals, `Base currency ${baseCurrencyAddress} decimals`);
@@ -118,22 +120,24 @@ function validateMarketDataConfiguration(value) {
     if (typeof record.symbol !== "string") {
       reject(`Base currency ${baseCurrencyAddress} symbol is invalid.`);
     }
-    exactKeys(record.startAnchor, ["blockNumber", "timestamp"], `Base currency ${baseCurrencyAddress} start anchor`);
+    const anchor = record[format.anchorKey];
+    const anchorLabel = `Base currency ${baseCurrencyAddress} ${format.anchorLabel}`;
+    exactKeys(anchor, ["blockNumber", "timestamp"], anchorLabel);
     const anchorBlock = unsignedDecimal(
-      record.startAnchor.blockNumber,
-      `Base currency ${baseCurrencyAddress} start anchor block`,
+      anchor.blockNumber,
+      `${anchorLabel} block`,
     );
     try {
-      parseUtcInstant(record.startAnchor.timestamp, `Base currency ${baseCurrencyAddress} start anchor timestamp`);
+      parseUtcInstant(anchor.timestamp, `${anchorLabel} timestamp`);
     } catch {
-      reject(`Base currency ${baseCurrencyAddress} start anchor timestamp is invalid.`);
+      reject(`${anchorLabel} timestamp is invalid.`);
     }
     let admittedPoolKey;
     try {
       admittedPoolKey = admitPoolKey(record.poolKey, {
         baseCurrencyAddress,
         poolId: record.poolId,
-        quoteCurrencyAddress: marketDataQuoteAddress,
+        quoteCurrencyAddress: profile.quoteAddress,
       });
     } catch {
       reject(`Base currency ${baseCurrencyAddress} PoolKey or PoolId is invalid.`);
@@ -148,26 +152,28 @@ function validateMarketDataConfiguration(value) {
       decimals: baseDecimals,
       startAnchor: Object.freeze({
         blockNumber: anchorBlock.toString(),
-        timestamp: record.startAnchor.timestamp,
+        timestamp: anchor.timestamp,
       }),
       poolId: record.poolId,
       poolKey: admittedPoolKey.poolKey,
     });
   }).sort((left, right) => left.baseCurrencyAddress.localeCompare(right.baseCurrencyAddress));
   return Object.freeze({
-    chainId: value.chainId,
-    numericChainId: marketDataNumericChainId,
+    chainId: profile.chainId,
+    numericChainId: profile.numericChainId,
     finalityTag: marketDataFinalityTag,
     poolManager: value.poolManager,
     swapTopic: marketDataSwapTopic,
-    quoteAddress: value.quoteAddress,
-    quoteDecimals: value.quoteDecimals,
+    profile,
+    quoteAddress: profile.quoteAddress,
+    quoteDecimals: profile.quoteDecimals,
     bases: Object.freeze(bases),
     poolIds: Object.freeze([...poolIds].sort()),
   });
 }
 
-export function decodeMarketDataConfiguration(bytes) {
+export function decodeMarketDataConfiguration(bytes, profile = indexProfile) {
+  requireIndexProfile(profile);
   if (!Buffer.isBuffer(bytes)) reject("Market-data configuration bytes are invalid.");
   let value;
   try {
@@ -183,10 +189,10 @@ export function decodeMarketDataConfiguration(bytes) {
     bytes: Buffer.from(bytes),
     sha256: sha256Hex(bytes),
     value: admittedValue,
-    configuration: validateMarketDataConfiguration(admittedValue),
+    configuration: validateMarketDataConfiguration(admittedValue, profile),
   });
 }
 
-export async function loadMarketDataConfiguration(path = fileURLToPath(configurationUrl)) {
-  return decodeMarketDataConfiguration(await readFile(path));
+export async function loadMarketDataConfiguration(path = registryPath, profile = indexProfile) {
+  return decodeMarketDataConfiguration(await readFile(path), profile);
 }

@@ -59,7 +59,8 @@ publishing to this Ethereum repository's Releases.
 
 ## Add another chain
 
-Start with a separate copy of the [Robinhood collector](https://github.com/zktx-mcp/robinhood-token-index).
+The CLI, collector and storage code are copied from the Robinhood token
+index. Use that index as the starting point for a separate chain repository.
 Its README section **Configure a copy for another chain** covers the chain,
 PoolManager, quote token, archive format and default RPC in
 `collector/index-settings.mjs`. Set the copy's markets in

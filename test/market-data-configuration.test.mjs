@@ -4,11 +4,9 @@ import test from "node:test";
 import {
   decodeMarketDataConfiguration,
   loadMarketDataConfiguration,
-  marketDataPoolManagerAddress,
-  marketDataQuoteAddress,
-  marketDataQuoteDecimals,
   nativeEthAddress,
 } from "../collector/market-data-configuration.mjs";
+import { indexProfile } from "../collector/index-settings.mjs";
 
 function encoded(value) {
   const sort = (candidate) => candidate !== null && typeof candidate === "object"
@@ -26,14 +24,14 @@ test("the human-authored market-data configuration admits the exact base/USDC po
   assert.equal(admitted.configuration.poolIds.length, configuredBaseCount);
   assert.equal(admitted.configuration.bases[0].baseCurrencyAddress, nativeEthAddress);
   assert.equal(admitted.configuration.bases[0].decimals, 18);
-  assert.equal(admitted.configuration.poolManager, marketDataPoolManagerAddress);
-  assert.equal(admitted.configuration.quoteDecimals, marketDataQuoteDecimals);
+  assert.equal(admitted.configuration.poolManager, indexProfile.poolManager);
+  assert.equal(admitted.configuration.quoteDecimals, indexProfile.quoteDecimals);
   for (const base of admitted.configuration.bases) {
     assert.ok(
       base.poolKey.currency0 === base.baseCurrencyAddress
-        && base.poolKey.currency1 === marketDataQuoteAddress
+        && base.poolKey.currency1 === indexProfile.quoteAddress
       || base.poolKey.currency1 === base.baseCurrencyAddress
-        && base.poolKey.currency0 === marketDataQuoteAddress,
+        && base.poolKey.currency0 === indexProfile.quoteAddress,
     );
   }
   assert.ok(Object.isFrozen(admitted.configuration));
@@ -54,7 +52,7 @@ test("configuration admission binds the fixed PoolManager and USDC decimals", as
   wrongQuoteDecimals.quoteDecimals = 255;
   assert.throws(
     () => decodeMarketDataConfiguration(encoded(wrongQuoteDecimals)),
-    /do not equal the fixed USDC decimals/,
+    /do not equal the fixed quote currency decimals/,
   );
 });
 
