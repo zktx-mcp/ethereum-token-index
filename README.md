@@ -1,8 +1,9 @@
 # Ethereum Token Index
 
 This collector records finalized Uniswap V4 Swap events on Ethereum Mainnet.
-The initial market is native ETH quoted in USDC. It records exact price
-candles, collection coverage and the source identifiers needed to verify them.
+The configured markets are native ETH, WBTC, cbBTC, UNI and AAVE, each quoted
+in USDC. It records exact price candles, collection coverage and the source
+identifiers needed to verify them.
 
 ## Local development
 
@@ -20,15 +21,19 @@ Neither test establishes coverage of a live historical range.
 
 ## Collection and verification
 
-`registry/market-data.json` declares the Ethereum market. The base address is
-`0x0000000000000000000000000000000000000000` for native ETH. The quote is
-Ethereum USDC at `0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48`. The initial
-collection anchor is an observed active block, 26,521,155 at 2026-11-29
-13:17:11 UTC. Its UTC minute sets the earliest eligible coverage for the
-pool. The first scan takes up to 15 minutes ending at the latest complete
-finalized minute, within one UTC day and subject to the anchor and retention
-limits. Later history collection works backward as far as those limits
-allow. Coverage records the ranges actually queried.
+`registry/market-data.json` declares the Ethereum markets: for each base
+token, its address, decimals, one USDC PoolKey and PoolId, and a start anchor.
+Native ETH uses the base address `0x0000000000000000000000000000000000000000`.
+The quote is Ethereum USDC at `0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48`.
+Each start anchor is an observed active block of its pool. Its UTC minute
+sets the earliest eligible coverage for that pool. The first scan of an empty
+archive takes up to 15 minutes ending at the latest complete finalized minute,
+within one UTC day and subject to the anchor and retention limits. For a base
+added to an existing archive, the first scan takes up to 15 minutes ending
+where the next shared current slice ends, or at the latest complete finalized
+minute when the archive is already current, under the same limits. Later
+history collection works backward as far as those limits allow. Coverage
+records the ranges actually queried.
 
 The `primaryRpcUrl` setting in [`collector/index-settings.mjs`](collector/index-settings.mjs)
 is the default Ethereum Mainnet RPC. To use another approved HTTPS endpoint
@@ -83,8 +88,9 @@ An incompatible request preserves the pending publication. If the repair's
 next root is already selected and the publication record remains, retrying
 the same repair completes cleanup without another RPC read or publication.
 
-Canonical 1-minute candles contain exact rational OHLC in USDC per ETH,
-raw volumes on both sides, trade count and first and last Swap positions.
+Canonical 1-minute candles contain exact rational OHLC in USDC per whole base
+token, raw volumes on both sides, trade count and first and last Swap
+positions.
 The archived resolutions are `1m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`,
 `12h`, `1d` and `2d`. Each derived candle uses canonical minutes within
 one continuous PoolId-owned interval. Coverage is a fully queried, half-open

@@ -15,6 +15,70 @@
         "timestamp": "2026-11-29T13:17:11.000Z"
       },
       "symbol": "ETH"
+    },
+    "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984": {
+      "decimals": 18,
+      "poolId": "0x9a5c1d2f4a7a7962a63259de6fcc1afb1d0aa1abdf5d19c23d22fd78953c5167",
+      "poolKey": {
+        "currency0": "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984",
+        "currency1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "fee": 3000,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 60
+      },
+      "startAnchor": {
+        "blockNumber": "26531569",
+        "timestamp": "2026-12-01T00:05:35.000Z"
+      },
+      "symbol": "UNI"
+    },
+    "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": {
+      "decimals": 8,
+      "poolId": "0x3ea74c37fbb79dfcd6d760870f0f4e00cf4c3960b3259d0d43f211c0547394c1",
+      "poolKey": {
+        "currency0": "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",
+        "currency1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "fee": 500,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 10
+      },
+      "startAnchor": {
+        "blockNumber": "26531543",
+        "timestamp": "2026-12-01T00:00:23.000Z"
+      },
+      "symbol": "WBTC"
+    },
+    "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9": {
+      "decimals": 18,
+      "poolId": "0x2187d779d9b173dd7202b38b54dca6eb04d1b32ca261980869195b5b9fa97ef8",
+      "poolKey": {
+        "currency0": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+        "currency1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "fee": 3000,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 60
+      },
+      "startAnchor": {
+        "blockNumber": "26531566",
+        "timestamp": "2026-12-01T00:04:59.000Z"
+      },
+      "symbol": "AAVE"
+    },
+    "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": {
+      "decimals": 8,
+      "poolId": "0x7067a500ad68cf5129b957fa62c97042cddccaa15d16cb91e3720d97971109bb",
+      "poolKey": {
+        "currency0": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "currency1": "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",
+        "fee": 3000,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 60
+      },
+      "startAnchor": {
+        "blockNumber": "26531667",
+        "timestamp": "2026-12-01T00:25:11.000Z"
+      },
+      "symbol": "cbBTC"
     }
   },
   "chainId": "eip155:1",

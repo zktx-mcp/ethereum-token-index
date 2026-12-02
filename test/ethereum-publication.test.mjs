@@ -5,13 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { main } from "../cli.mjs";
-import { loadMarketDataConfiguration } from "../collector/market-data-configuration.mjs";
+import { decodeMarketDataConfiguration, loadMarketDataConfiguration, nativeEthAddress } from "../collector/market-data-configuration.mjs";
 import { maximumMarketDataAssetBytes } from "../collector/market-data-assets.mjs";
 import { runMarketDataCollectOperation } from "../collector/market-data-operation.mjs";
 import { createMarketDataReader } from "../collector/market-data-reader.mjs";
 import { decodeSwapLog } from "../collector/swap.mjs";
 import { DirectoryStore } from "../storage/directory-store.mjs";
-import { marketDataBlockHash, marketDataSwapLog } from "./market-data-fixtures.mjs";
+import { marketDataBlockHash, marketDataConfigurationBytes, marketDataSwapLog } from "./market-data-fixtures.mjs";
 
 // Independent rational reductions of the two signed amount words, using ETH 18 and USDC 6 decimals.
 const EXPECTED_PRICES = [
@@ -43,7 +43,12 @@ test("the selected Ethereum pool decodes the retained Mainnet Swap sample", asyn
 });
 
 test("the Ethereum collector publishes and rereads a locally verified recorded minute", async () => {
-  const admittedConfiguration = await loadMarketDataConfiguration();
+  // The fixture chain and RPC answer one market: the configured native ETH/USDC pool.
+  const { value } = await loadMarketDataConfiguration();
+  const admittedConfiguration = decodeMarketDataConfiguration(marketDataConfigurationBytes({
+    ...value,
+    baseCurrencies: { [nativeEthAddress]: value.baseCurrencies[nativeEthAddress] },
+  }));
   const { configuration } = admittedConfiguration;
   const [base] = configuration.bases;
   const anchor = BigInt(base.startAnchor.blockNumber);
