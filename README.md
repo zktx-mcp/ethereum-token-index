@@ -1,9 +1,9 @@
 # Ethereum Token Index
 
 This collector records finalized Uniswap V4 Swap events on Ethereum Mainnet.
-The configured markets are native ETH, WBTC, cbBTC, UNI and AAVE, each quoted
-in USDC. It records exact price candles, collection coverage and the source
-identifiers needed to verify them.
+The configured markets are native ETH, WBTC, cbBTC, UNI, AAVE, USDG, EURC and
+NVDAon, each quoted in USDC. It records exact price candles, collection
+coverage and the source identifiers needed to verify them.
 
 ## Local development
 

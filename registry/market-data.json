@@ -16,6 +16,22 @@
       },
       "symbol": "ETH"
     },
+    "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c": {
+      "decimals": 6,
+      "poolId": "0xb2b92b56988a4edbe255989792c6ea239b25eaf66b42093145cbf8f630db3a17",
+      "poolKey": {
+        "currency0": "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c",
+        "currency1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "fee": 300,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 6
+      },
+      "startAnchor": {
+        "blockNumber": "26550392",
+        "timestamp": "2026-12-03T15:04:47.000Z"
+      },
+      "symbol": "EURC"
+    },
     "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984": {
       "decimals": 18,
       "poolId": "0x9a5c1d2f4a7a7962a63259de6fcc1afb1d0aa1abdf5d19c23d22fd78953c5167",
@@ -48,6 +64,22 @@
       },
       "symbol": "WBTC"
     },
+    "0x2d1f7226bd1f780af6b9a49dcc0ae00e8df4bdee": {
+      "decimals": 18,
+      "poolId": "0xa9a6651fba74df1aab94065ffaabe750d6ed835b94a9e28925ec79beec2d5f73",
+      "poolKey": {
+        "currency0": "0x2d1f7226bd1f780af6b9a49dcc0ae00e8df4bdee",
+        "currency1": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "fee": 5100,
+        "hooks": "0x0000000000000000000000000000000000000000",
+        "tickSpacing": 51
+      },
+      "startAnchor": {
+        "blockNumber": "26550354",
+        "timestamp": "2026-12-03T14:57:11.000Z"
+      },
+      "symbol": "NVDAon"
+    },
     "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9": {
       "decimals": 18,
       "poolId": "0x2187d779d9b173dd7202b38b54dca6eb04d1b32ca261980869195b5b9fa97ef8",
@@ -79,6 +111,22 @@
         "timestamp": "2026-12-01T00:25:11.000Z"
       },
       "symbol": "cbBTC"
+    },
+    "0xe343167631d89b6ffc58b88d6b7fb0228795491d": {
+      "decimals": 6,
+      "poolId": "0xeda62d2906d0edf26d40c793d581609552a44a87f618a98ff76ebe8dde4b7edb",
+      "poolKey": {
+        "currency0": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "currency1": "0xe343167631d89b6ffc58b88d6b7fb0228795491d",
+        "fee": 8388608,
+        "hooks": "0x0000113dcf4add69999fad8f20f2b63f979bfcc0",
+        "tickSpacing": 1
+      },
+      "startAnchor": {
+        "blockNumber": "26550401",
+        "timestamp": "2026-12-03T15:06:35.000Z"
+      },
+      "symbol": "USDG"
     }
   },
   "chainId": "eip155:1",
