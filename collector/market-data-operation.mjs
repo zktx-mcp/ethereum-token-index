@@ -16,6 +16,7 @@ import {
 } from "./market-data-publication.mjs";
 import { maximumMarketDataAssetBytes } from "./market-data-assets.mjs";
 import { diagnosticError, emitDiagnostic } from "./diagnostics.mjs";
+import { standardCollectPhaseLimit } from "./index-profile.mjs";
 
 function sameValue(left, right) {
   return canonicalBytes(left).equals(canonicalBytes(right));
@@ -27,6 +28,15 @@ function reader(admittedConfiguration, store) {
     maximumBytes: maximumMarketDataAssetBytes,
     store,
   });
+}
+
+async function selectForNextPhase(admittedConfiguration, store, publishedSelection, fixedTarget) {
+  const marketDataReader = reader(admittedConfiguration, store);
+  if (publishedSelection !== undefined && publishedSelection.root.currentUntil.timestamp < fixedTarget.timestamp) {
+    const latest = await marketDataReader.selectedRoot();
+    if (latest !== null && sameValue(latest.identity, publishedSelection.identity)) return publishedSelection;
+  }
+  return marketDataReader.selection();
 }
 
 function requireReplayPlan(preparedPhase, publicationRecord) {
@@ -43,6 +53,7 @@ function preparePhase({
   fixedFinalizedBlock = null,
   onEndpointFailure,
   prepareSharedPhase,
+  previousPreparation,
   repair = null,
   rpcClients,
   selected,
@@ -52,6 +63,7 @@ function preparePhase({
     admittedConfiguration,
     fixedFinalizedBlock,
     onEndpointFailure,
+    previousPreparation,
     repair,
     rpcClients,
     signal,
@@ -72,7 +84,7 @@ async function executeDurablePhase(input) {
   const collectionAttempts = [];
   try {
     const result = await executeDurablePhaseOnce({ ...input, collectionAttempts });
-    emitDiagnostic("phase_finished", { ...facts, collectionAttempts, durationMilliseconds: Date.now() - started, status: result.status });
+    emitDiagnostic("phase_finished", { ...facts, collectionAttempts, durationMilliseconds: Date.now() - started, status: result.phase.status });
     return result;
   } catch (error) {
     emitDiagnostic("phase_failed", { ...facts, collectionAttempts, durationMilliseconds: Date.now() - started, error: diagnosticError(error) });
@@ -93,7 +105,7 @@ async function executeDurablePhaseOnce({
 }) {
   signal?.throwIfAborted();
   const { preparedPhase } = preparation;
-  if (preparedPhase.phase === "idle") return Object.freeze({ phase: "idle", status: "idle" });
+  if (preparedPhase.phase === "idle") return { phase: Object.freeze({ phase: "idle", status: "idle" }) };
   const completed = await executeSharedPhase({
     admittedConfiguration,
     collectionAttempts,
@@ -124,14 +136,17 @@ async function executeDurablePhaseOnce({
   try {
     if (recording.status === "unchanged") {
       if (pendingPublicationRecord !== null) throw new PendingPublicationMismatchError();
-      return Object.freeze({
-        phase: completed.result.phase,
-        selectedEndpointIndex: completed.selectedEndpointIndex,
-        status: "unchanged",
-      });
+      return {
+        phase: Object.freeze({
+          phase: completed.result.phase,
+          selectedEndpointIndex: completed.selectedEndpointIndex,
+          status: "unchanged",
+        }),
+      };
     }
     published = await publishMarketDataRecording({
       admittedConfiguration,
+      includeSelection: preparedPhase.phase === "current",
       maximumBytes: maximumMarketDataAssetBytes,
       previousSelection: selected,
       recording,
@@ -149,13 +164,16 @@ async function executeDurablePhaseOnce({
     }
     throw error;
   }
-  return Object.freeze({
-    finalizedBlock: completed.result.finalizedBlock,
-    phase: completed.result.phase,
-    root: published.root,
-    selectedEndpointIndex: completed.selectedEndpointIndex,
-    status: "published",
-  });
+  return {
+    phase: Object.freeze({
+      finalizedBlock: completed.result.finalizedBlock,
+      phase: completed.result.phase,
+      root: published.root,
+      selectedEndpointIndex: completed.selectedEndpointIndex,
+      status: "published",
+    }),
+    selection: published.selection,
+  };
 }
 
 export async function runMarketDataCollectOperation({
@@ -240,41 +258,42 @@ export async function runMarketDataCollectOperation({
     });
   }
 
+  const { currentCatchUpPhaseLimit } = admittedConfiguration.configuration.profile;
+  const fixedTarget = preparation.preparedPhase.target;
   const phases = [];
-  const first = await executeDurablePhase({
-    admittedConfiguration,
-    executeSharedPhase,
-    onEndpointFailure,
-    pendingPublicationRecord,
-    preparation,
-    selected,
-    signal,
-    store,
-  });
-  phases.push(first);
-  if (first.status !== "published") return Object.freeze({ phases: Object.freeze(phases), recovery });
+  while (phases.length < currentCatchUpPhaseLimit) {
+    const { phase, selection: publishedSelection } = await executeDurablePhase({
+      admittedConfiguration,
+      executeSharedPhase,
+      onEndpointFailure,
+      pendingPublicationRecord,
+      preparation,
+      selected,
+      signal,
+      store,
+    });
+    phases.push(phase);
+    if (phase.status !== "published" || phases.length === currentCatchUpPhaseLimit) break;
 
-  selected = await reader(admittedConfiguration, store).selection();
-  const secondPreparation = await preparePhase({
-    admittedConfiguration,
-    fixedFinalizedBlock: first.finalizedBlock,
-    onEndpointFailure,
-    prepareSharedPhase,
-    rpcClients,
-    selected,
-    signal,
-  });
-  const second = await executeDurablePhase({
-    admittedConfiguration,
-    executeSharedPhase,
-    onEndpointFailure,
-    pendingPublicationRecord: null,
-    preparation: secondPreparation,
-    selected,
-    signal,
-    store,
-  });
-  phases.push(second);
+    const currentOnly = phases.length >= standardCollectPhaseLimit;
+    if (currentOnly && phase.phase !== "current") break;
+    selected = await selectForNextPhase(admittedConfiguration, store, publishedSelection, fixedTarget);
+    if (currentOnly && (selected === null || selected.root.currentUntil.timestamp >= fixedTarget.timestamp)) break;
+
+    const sameCurrentSelection = phase.phase === "current" && selected !== null
+      && selected.root.currentUntil.timestamp < fixedTarget.timestamp && sameValue(selected.identity, phase.root);
+    preparation = await preparePhase({
+      admittedConfiguration,
+      fixedFinalizedBlock: phases[0].finalizedBlock,
+      onEndpointFailure,
+      prepareSharedPhase,
+      previousPreparation: sameCurrentSelection && phase.selectedEndpointIndex === preparation.endpointIndex ? preparation : undefined,
+      rpcClients,
+      selected,
+      signal,
+    });
+    pendingPublicationRecord = null;
+  }
   return Object.freeze({ phases: Object.freeze(phases), recovery });
 }
 
@@ -318,7 +337,7 @@ export async function runMarketDataRepairOperation({
   const { preparedPhase } = preparation;
   if (preparedPhase.phase !== "repair") throw new Error("Prepared repair phase is invalid.");
   if (pendingPublicationRecord !== null) requireReplayPlan(preparedPhase, pendingPublicationRecord);
-  const phase = await executeDurablePhase({
+  const { phase } = await executeDurablePhase({
     admittedConfiguration,
     executeSharedPhase,
     onEndpointFailure,

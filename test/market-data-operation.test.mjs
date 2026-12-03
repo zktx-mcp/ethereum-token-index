@@ -418,6 +418,146 @@ test("collect and repair stop before writing when a retained day Range fails in 
   }
 });
 
+test("current catch-up stops at the fixed target or after three published slices", async (t) => {
+  for (const [gap, slices] of [[20, [15, 5]], [40, [15, 15, 10]], [75, [15, 15, 15]]]) {
+    await t.test(`${gap}-minute gap`, async (t) => {
+      const { admittedConfiguration, configuration, store, makeReader, makeRpc } = await operationFixture(t);
+      const collect = (rpc) => runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [rpc], store });
+      await collect(makeRpc(30));
+      const previous = await makeReader().selectedRoot();
+      const rpc = makeRpc(30 + gap);
+      const finalizedNumber = rpc.finalizedNumber;
+      const getLogs = rpc.getLogs.bind(rpc);
+      rpc.getLogs = async (request) => {
+        const logs = await getLogs(request);
+        rpc.finalizedNumber += 15n;
+        return logs;
+      };
+      const result = await collect(rpc);
+      assert.equal(result.phases.length, slices.length);
+      for (const phase of result.phases) {
+        assert.equal(phase.phase, "current");
+        assert.equal(phase.status, "published");
+        assert.equal(phase.finalizedBlock.blockNumber, finalizedNumber.toString());
+      }
+      let fromBlock = originBlock + 30n;
+      const expectedRanges = slices.map((minutes) => {
+        const untilBlock = fromBlock + BigInt(minutes);
+        const request = { fromBlock, toBlock: untilBlock - 1n, poolIds: configuration.poolIds };
+        fromBlock = untilBlock;
+        return request;
+      });
+      assert.deepEqual(rpc.logRequests, expectedRanges);
+      const selected = await makeReader().selectedRoot();
+      assert.equal(selected.root.currentUntil.blockNumber, fromBlock.toString());
+      assert.equal(selected.root.publicationSequence, previous.root.publicationSequence + slices.length);
+    });
+  }
+});
+
+test("the next current phase reloads the root and independently reads state before publication", async (t) => {
+  for (const corruptState of [false, true]) {
+    await t.test(corruptState ? "corrupted state" : "unchanged state", async (t) => {
+      const { admittedConfiguration, store, makeReader, makeRpc } = await operationFixture(t);
+      const collect = (rpc) => runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [rpc], store });
+      await collect(makeRpc(30));
+      const previous = await makeReader().selectedRoot();
+      const nextSequence = previous.root.publicationSequence + 1;
+      const rpc = makeRpc(75);
+      const verifyChain = rpc.verifyChain.bind(rpc);
+      const read = store.readMarketDataAsset.bind(store);
+      const write = store.writeMarketDataAsset.bind(store);
+      const remove = store.removeMarketDataAsset.bind(store);
+      const rootsBetweenPhases = [];
+      let rangesBetweenPhases = 0;
+      let finishedPhases = 0;
+      let preparingNext = false;
+      let stateReference;
+      let writtenRoot;
+      let corruptedReads = 0;
+      rpc.verifyChain = (...args) => {
+        preparingNext = false;
+        return verifyChain(...args);
+      };
+      store.readMarketDataAsset = async (identity, range) => {
+        const bytes = await read(identity, range);
+        if (preparingNext) {
+          if (range != null) rangesBetweenPhases += 1;
+          else if (identity.assetName.startsWith("root-s")) rootsBetweenPhases.push(identity.assetName);
+        }
+        if (corruptState && finishedPhases === 1 && identity.sha256 === stateReference.assetSha256
+          && range?.from === stateReference.from && range.until === stateReference.until) {
+          corruptedReads += 1;
+          return Buffer.alloc(bytes.length);
+        }
+        return bytes;
+      };
+      store.writeMarketDataAsset = async (identity, bytes) => {
+        if (corruptState) assert.equal(finishedPhases, 0, "The next phase must stop before writing.");
+        if (identity.assetName.startsWith(`root-s${nextSequence}-`)) {
+          stateReference = Object.values(decodeArtifact(bytes, maximumBytes).value.baseCurrencies)[0];
+          writtenRoot = identity;
+        }
+        return write(identity, bytes);
+      };
+      store.removeMarketDataAsset = async (identity, options) => {
+        if (corruptState) assert.equal(finishedPhases, 0, "The next phase must stop before deleting.");
+        await remove(identity, options);
+        if (identity.assetName === "publication.json.gz") {
+          finishedPhases += 1;
+          preparingNext = true;
+        }
+      };
+      if (corruptState) {
+        await assert.rejects(collect(rpc), { name: "StoredDataIntegrityError" });
+        assert.equal(corruptedReads, 1);
+        assert.equal(rpc.logRequests.length, 2);
+        assert.deepEqual((await makeReader().selectedRoot()).identity, writtenRoot);
+      } else {
+        assert.equal((await collect(rpc)).phases.filter(({ status }) => status === "published").length, 3);
+      }
+      assert.equal(rangesBetweenPhases, 0);
+      assert.ok(rootsBetweenPhases.includes(writtenRoot.assetName));
+      assert.equal((await store.readMarketDataPublication()).status, "absent");
+    });
+  }
+});
+
+test("an interrupted third current slice leaves two selected phases and resumes the recorded slice", async (t) => {
+  const { admittedConfiguration, configuration, store, makeReader, makeRpc } = await operationFixture(t);
+  const collect = (rpc) => runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [rpc], store });
+  await collect(makeRpc(30));
+  const previous = await makeReader().selectedRoot();
+  const thirdSequence = previous.root.publicationSequence + 3;
+  const write = store.writeMarketDataAsset.bind(store);
+  store.writeMarketDataAsset = (identity, bytes) => {
+    if (identity.assetName.startsWith(`root-s${thirdSequence}-`)) throw new Error("Interrupted third root upload.");
+    return write(identity, bytes);
+  };
+  try {
+    await assert.rejects(collect(makeRpc(75)), /Interrupted third root upload/);
+  } finally {
+    store.writeMarketDataAsset = write;
+  }
+  const committed = await makeReader().selectedRoot();
+  assert.equal(committed.root.publicationSequence, thirdSequence - 1);
+  assert.equal(committed.root.currentUntil.timestamp, "2026-08-27T01:00:00.000Z");
+  const pending = await store.readMarketDataPublication();
+  assert.equal(pending.status, "uploaded");
+  const { value: record } = decodeArtifact(pending.bytes, maximumBytes);
+  assert.deepEqual(record.previousRoot, committed.identity);
+  const rpc = makeRpc(80);
+  const replay = await collect(rpc);
+  assert.equal(replay.recovery.status, "replay_required");
+  assert.deepEqual(replay.phases[0].root, record.nextRoot);
+  assert.deepEqual(replay.phases[0].finalizedBlock, record.finalizedBlock);
+  assert.deepEqual(rpc.logRequests[0], {
+    fromBlock: originBlock + 60n, toBlock: originBlock + 74n, poolIds: configuration.poolIds,
+  });
+  assert.equal((await makeReader().selectedRoot()).root.currentUntil.timestamp, "2026-08-27T01:15:00.000Z");
+  assert.equal((await store.readMarketDataPublication()).status, "absent");
+});
+
 test("a terminal history log limit preserves the current phase selected by the same command", async (t) => {
   const { admittedConfiguration, configuration, store, makeReader, makeRpc, swap } = await operationFixture(t);
   await runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [makeRpc(30)], store });
