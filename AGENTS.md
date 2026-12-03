@@ -18,6 +18,9 @@ contract.
   Storage owns physical asset handling. Consumers own chart projections.
 - Query only the applicable PoolIds at a fixed finalized head. Validate the
   whole response, including event positions, before admitting coverage.
+  Divide only on a verified log result count rejection or actual decoded
+  response byte overflow. Verify the fixed finalized input and restart the
+  entire unpublished attempt when switching endpoints.
   Separate a failed read from a fully observed range with no trades.
 - Keep 1-minute candles and derive each stored resolution from them. A derived
   interval must be complete and belong to a continuous range of one PoolId.

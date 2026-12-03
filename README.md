@@ -42,6 +42,12 @@ for a run, set `INDEX_RPC_URL` to that URL. Optional fallbacks use `INDEX_RPC_FA
 reads are verified by the collector. Use direct HTTPS URLs: RPC requests
 refuse redirects. The endpoint configuration is external to the archive.
 
+The collector first requests all PoolIds applicable to the shared range. After a
+verified log count or response byte limit, it divides the request into smaller
+queries and reuses confirmed block headers within the same endpoint attempt.
+When collection switches endpoints, it verifies the fixed finalized input and
+restarts the whole unpublished phase.
+
 ```sh
 npm run collect -- --store directory --root .local-index
 npm run verify -- --store directory --root .local-index
@@ -61,6 +67,7 @@ the default endpoint when the repository secret `INDEX_RPC_URL` is unset.
 Set that secret to use an approved endpoint that contains a credential. The
 workflow runs scheduled collection and accepts manual collection or repair,
 publishing to this Ethereum repository's Releases.
+To check archive freshness, read the selected root's `currentUntil`.
 
 ## Add another chain
 
