@@ -1,4 +1,5 @@
 import { canonicalBytes, decodeArtifact, encodeArtifact, sha256Hex } from "./canonical.mjs";
+import { measureDiagnosticDuration } from "./diagnostics.mjs";
 import {
   applyAssetMembershipTransition,
   marketDataPublicationAssetName,
@@ -27,7 +28,7 @@ import {
   validateSelectionStateProjection,
 } from "./market-data-selection.mjs";
 import { StoredDataIntegrityError } from "../storage/storage-error.mjs";
-import { parseMarketDataLogicalId } from "./market-data-file-identity.mjs";
+import { baseDayLogicalId, baseMonthLogicalId, parseMarketDataLogicalId } from "./market-data-file-identity.mjs";
 import { verifyMarketDataMonths } from "./market-data-verifier.mjs";
 import { validateSharedCollectionRepair } from "./shared-collection-plan.mjs";
 
@@ -158,17 +159,37 @@ async function optionalRoot(configuration, store, maximumBytes, identity) {
   }
 }
 
-async function verifyRemoteSelectionTransition({ configuration, maximumBytes, nextRoot, previousAssets, store }) {
+async function verifyRemoteSelectionTransition({
+  configuration, maximumBytes, nextRoot, previousAssets, store, rootValue, expectedRoot, includeSelection = false,
+}) {
+  if (rootValue === null || !sameIdentity(rootValue.identity, nextRoot)
+    || expectedRoot !== undefined && !sameValue(rootValue.root, expectedRoot)) throw new StoredDataIntegrityError();
   const marketDataReader = reader(configuration, store, maximumBytes);
-  const selected = await marketDataReader.selection();
-  if (selected === null || !sameIdentity(selected.identity, nextRoot)) throw new StoredDataIntegrityError();
-  await validateMarketDataSelectionClosure({
+  const selected = await marketDataReader.selection(rootValue);
+  const statesByLogicalId = new Map(Object.entries(selected.root.baseCurrencies).map(([address, reference]) => (
+    [reference.logicalId, { reference, value: selected.baseStates[address] }]
+  )));
+  const { references, values } = await validateMarketDataSelectionClosure({
     changedLogicalIds: changedLogicalIds(previousAssets, selected.root.assets),
     configuration,
-    readLogicalFile: (reference) => marketDataReader.readLogicalMember(selected.root, reference),
+    readLogicalFile: (reference) => {
+      const state = statesByLogicalId.get(reference.logicalId);
+      if (state !== undefined && sameValue(state.reference, reference)) return state.value;
+      return marketDataReader.readLogicalMember(selected.root, reference);
+    },
     root: selected.root,
   });
-  return selected;
+  if (!includeSelection) return selected;
+  const day = selected.root.currentUntil.timestamp.slice(0, 10);
+  const month = day.slice(0, 7);
+  const verifiedCurrentFiles = new Map();
+  for (const address of Object.keys(selected.baseStates)) {
+    for (const logicalId of [baseDayLogicalId(address, day), baseMonthLogicalId(address, month)]) {
+      const reference = references.get(logicalId);
+      if (reference !== undefined) verifiedCurrentFiles.set(logicalId, Object.freeze({ reference, value: values.get(logicalId) }));
+    }
+  }
+  return Object.freeze({ ...selected, verifiedCurrentFiles });
 }
 
 async function validateLocalSelectionTransition({ admittedConfiguration, maximumBytes, previousSelected, previousSelection, recording, store }) {
@@ -422,8 +443,15 @@ export async function recoverMarketDataPublication({ admittedConfiguration, stor
     return Object.freeze({ status: "incomplete_removed" });
   }
   const record = decodePublication(pending.bytes, maximumBytes);
-  const archive = reader(admittedConfiguration.configuration, store, maximumBytes);
-  const selected = await archive.selectedRoot();
+  const configuration = admittedConfiguration.configuration;
+  const archive = reader(configuration, store, maximumBytes);
+  const selected = await archive.selectedRoot({ requireFreshCatalog: true });
+  const publicStore = store.publicReadView();
+  const publicSelected = publicStore === store ? selected
+    : await reader(configuration, publicStore, maximumBytes).selectedRoot({ requireFreshCatalog: true });
+  if (selected !== publicSelected && !sameIdentity(selected?.identity ?? null, publicSelected?.identity ?? null)) {
+    throw new StoredDataIntegrityError();
+  }
   const previousSelected = record.previousRoot === null
     ? selected === null
     : selected !== null && sameIdentity(selected.identity, record.previousRoot);
@@ -458,10 +486,11 @@ export async function recoverMarketDataPublication({ admittedConfiguration, stor
   const completedRepair = repair !== null && record.phase === "repair"
     && await matchesRecordedRepair({ archive, repair, record, selected });
   await verifyRemoteSelectionTransition({
-    configuration: admittedConfiguration.configuration,
+    configuration,
     maximumBytes,
     nextRoot: record.nextRoot,
     previousAssets: record.previousAssets,
+    rootValue: publicSelected,
     store,
   });
   if (record.previousRoot !== null) {
@@ -495,37 +524,41 @@ export async function abortMarketDataPublication({ admittedConfiguration, store,
 }
 
 export async function publishMarketDataRecording({
-  admittedConfiguration, store, maximumBytes, previousSelection = null, recording, signal, includeSelection = false,
+  admittedConfiguration, store, maximumBytes, previousSelection = null, recording, signal, includeSelection = false, stageDurations,
 }) {
   throwIfCancelled(signal);
-  const pending = await store.readMarketDataPublication();
-  const previousSelected = await selectedRoot(admittedConfiguration.configuration, store, maximumBytes);
-  if (
-    recording.publicationRecord.configurationSha256 !== admittedConfiguration.sha256
-    || recording.publicationRecord.previousRoot === null && previousSelected !== null
-    || recording.publicationRecord.previousRoot !== null && (
-      previousSelected === null
-      || !sameIdentity(recording.publicationRecord.previousRoot, previousSelected.identity)
-      || !sameValue(recording.publicationRecord.previousAssets, previousSelected.root.assets)
-    )
-  ) throw new StoredDataIntegrityError();
-  if (previousSelection !== null && !sameIdentity(previousSelection.identity, previousSelected?.identity)) throw new StoredDataIntegrityError();
-  validatePublicationEquation(recording.publicationRecord, recording.root, admittedConfiguration.configuration);
-  await validateLocalSelectionTransition({ admittedConfiguration, maximumBytes, previousSelected, previousSelection, recording, store });
-  throwIfCancelled(signal);
-  const publicationIdentity = publicationRecordAssetIdentity(recording.encodedPublicationRecord.gzipBytes);
-  if (pending.status === "incomplete") throw new Error("Incomplete pending publication must be recovered before collection.");
-  if (pending.status === "uploaded") {
-    const pendingRecord = decodePublication(pending.bytes, maximumBytes);
+  const configuration = admittedConfiguration.configuration;
+  const { pending, publicationIdentity } = await measureDiagnosticDuration(stageDurations, "prewriteVerificationMilliseconds", async () => {
+    const pending = await store.readMarketDataPublication();
+    const previousSelected = await selectedRoot(configuration, store, maximumBytes);
     if (
-      !sameIdentity(pending.identity, publicationIdentity)
-      || !pending.bytes.equals(recording.encodedPublicationRecord.gzipBytes)
-      || !sameValue(pendingRecord, recording.publicationRecord)
-    ) {
-      throw new PendingPublicationMismatchError();
-    }
-  } else if (pending.status !== "absent") throw new StoredDataIntegrityError();
-  await validateExactStorageMutation({ pending, recording, store });
+      recording.publicationRecord.configurationSha256 !== admittedConfiguration.sha256
+      || recording.publicationRecord.previousRoot === null && previousSelected !== null
+      || recording.publicationRecord.previousRoot !== null && (
+        previousSelected === null
+        || !sameIdentity(recording.publicationRecord.previousRoot, previousSelected.identity)
+        || !sameValue(recording.publicationRecord.previousAssets, previousSelected.root.assets)
+      )
+    ) throw new StoredDataIntegrityError();
+    if (previousSelection !== null && !sameIdentity(previousSelection.identity, previousSelected?.identity)) throw new StoredDataIntegrityError();
+    validatePublicationEquation(recording.publicationRecord, recording.root, configuration);
+    await validateLocalSelectionTransition({ admittedConfiguration, maximumBytes, previousSelected, previousSelection, recording, store });
+    throwIfCancelled(signal);
+    const publicationIdentity = publicationRecordAssetIdentity(recording.encodedPublicationRecord.gzipBytes);
+    if (pending.status === "incomplete") throw new Error("Incomplete pending publication must be recovered before collection.");
+    if (pending.status === "uploaded") {
+      const pendingRecord = decodePublication(pending.bytes, maximumBytes);
+      if (
+        !sameIdentity(pending.identity, publicationIdentity)
+        || !pending.bytes.equals(recording.encodedPublicationRecord.gzipBytes)
+        || !sameValue(pendingRecord, recording.publicationRecord)
+      ) {
+        throw new PendingPublicationMismatchError();
+      }
+    } else if (pending.status !== "absent") throw new StoredDataIntegrityError();
+    await validateExactStorageMutation({ pending, recording, store });
+    return { pending, publicationIdentity };
+  });
   throwIfCancelled(signal);
   if (pending.status === "absent") {
     await store.writeMarketDataAsset(publicationIdentity, recording.encodedPublicationRecord.gzipBytes);
@@ -541,18 +574,17 @@ export async function publishMarketDataRecording({
   await store.writeMarketDataAsset(recording.publicationRecord.nextRoot, recording.encodedRoot.gzipBytes);
 
   throwIfCancelled(signal);
-  const verifier = reader(admittedConfiguration.configuration, store, maximumBytes);
-  const selectedRootValue = await verifier.selectedRoot();
-  if (selectedRootValue === null || !sameIdentity(selectedRootValue.identity, recording.publicationRecord.nextRoot) || !sameValue(selectedRootValue.root, recording.root)) {
-    throw new StoredDataIntegrityError();
-  }
-  const selected = await verifyRemoteSelectionTransition({
-    configuration: admittedConfiguration.configuration,
+  const publicArchive = reader(configuration, store.publicReadView(), maximumBytes);
+  const selected = await measureDiagnosticDuration(stageDurations, "publicVerificationMilliseconds", async () => verifyRemoteSelectionTransition({
+    configuration,
+    expectedRoot: recording.root,
+    includeSelection,
     maximumBytes,
     nextRoot: recording.publicationRecord.nextRoot,
     previousAssets: recording.publicationRecord.previousAssets,
+    rootValue: await publicArchive.selectedRoot({ requireFreshCatalog: true }),
     store,
-  });
+  }));
   await removeAll(store, recording.publicationRecord.supersededAssets, { allowIncomplete: true }, signal);
   throwIfCancelled(signal);
   await store.removeMarketDataAsset(publicationIdentity);

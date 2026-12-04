@@ -8,7 +8,7 @@ import {
   validatePhysicalAssetIdentity,
 } from "../collector/market-data-assets.mjs";
 import { nanosecondsPerMillisecond, parseRetryAfter, remainingRetryNanoseconds, roundUpToMilliseconds } from "../collector/http-retry-after.mjs";
-import { countDiagnostic, diagnosticError, diagnosticHeaders, diagnosticHost, emitDiagnostic } from "../collector/diagnostics.mjs";
+import { countDiagnostic, diagnosticError, diagnosticHeaders, diagnosticHost, emitDiagnostic, emitDiagnosticOnce } from "../collector/diagnostics.mjs";
 import { StoredDataIntegrityError } from "./storage-error.mjs";
 
 const repositoryPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -262,6 +262,7 @@ export class GitHubReleaseStore {
   #userAgent;
   #nextMutationAt = 0n;
   #apiRetry = null;
+  #isPublicReadView = false;
 
   constructor({
     repository,
@@ -296,6 +297,21 @@ export class GitHubReleaseStore {
     this.#utcNow = utcNowImplementation;
     this.fetch = fetchImplementation;
     this.signal = signal;
+  }
+
+  publicReadView() {
+    const view = new GitHubReleaseStore({
+      repository: this.repository,
+      maximumArtifactBytes: this.#maximumArtifactBytes,
+      fetchImplementation: this.fetch,
+      elapsedNowImplementation: this.#elapsedNow,
+      utcNowImplementation: this.#utcNow,
+      signal: this.signal,
+      userAgent: this.#userAgent,
+      waitImplementation: this.#wait,
+    });
+    view.#isPublicReadView = true;
+    return view;
   }
 
   #requireWriteToken() {
@@ -555,6 +571,10 @@ export class GitHubReleaseStore {
       const response = operation === "download_asset"
         ? await this.#fetchAssetResponse(url, operation, headers, budget)
         : await this.#fetchResponse(url, operation, { method, headers, retryBudget: budget });
+      if (this.#isPublicReadView && operation === "get_release" && path.endsWith("/releases/tags/market-data-catalog")) {
+        const remaining = diagnosticHeaders(response)["x-ratelimit-remaining"];
+        emitDiagnosticOnce("github_public_catalog_rate_limit", { status: response.status, remaining: remaining ?? null });
+      }
       if (allowNotFound && response.status === 404) {
         await response.body?.cancel?.().catch(() => {});
         return null;
@@ -977,11 +997,16 @@ export class GitHubReleaseStore {
     await this.#deleteAsset(release.id, asset);
   }
 
-  async listMarketDataAssets(releaseTag) {
+  async listMarketDataAssets(releaseTag, { requireFreshRelease = false } = {}) {
     validateMarketDataReleaseTag(releaseTag);
+    if (requireFreshRelease) this.#releases.delete(releaseTag);
     const release = await this.#getRelease(releaseTag);
-    if (release === null) return Object.freeze([]);
-    return Object.freeze((await this.#listAssets(release.id)).map((asset) => Object.freeze({
+    if (release === null) {
+      if (requireFreshRelease) throw new GitHubStorageError("get_release", "not_found");
+      return Object.freeze([]);
+    }
+    const assets = requireFreshRelease ? await this.#refreshAssets(release.id) : await this.#listAssets(release.id);
+    return Object.freeze(assets.map((asset) => Object.freeze({
       assetName: asset.name,
       bytes: asset.size,
       sha256: asset.digest?.slice("sha256:".length) ?? null,

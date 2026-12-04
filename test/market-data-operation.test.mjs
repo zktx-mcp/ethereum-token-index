@@ -51,7 +51,7 @@ async function operationFixture(t) {
   return { admittedConfiguration, configuration, store, makeReader, makeRpc, swap };
 }
 
-function httpRpc(upstream, respondToLogs, { rejectHeaderBatch, ...options } = {}) {
+function httpRpc(upstream, respondToLogs, { rejectHeaderBatch, rejectHeader, ...options } = {}) {
   const quantity = (number) => `0x${BigInt(number).toString(16)}`;
   let elapsed = 0n;
   async function answer({ id, method, params }) {
@@ -75,6 +75,10 @@ function httpRpc(upstream, respondToLogs, { rejectHeaderBatch, ...options } = {}
       const request = JSON.parse(body);
       if (Array.isArray(request)) {
         return rejectHeaderBatch?.(request) ?? Response.json(await Promise.all(request.map(answer)));
+      }
+      if (request.method === "eth_getBlockByNumber") {
+        const rejection = rejectHeader?.(request.params[0]);
+        if (rejection !== undefined) return rejection;
       }
       if (request.method !== "eth_getLogs") return Response.json(await answer(request));
       const [filter] = request.params;
@@ -455,9 +459,274 @@ test("current catch-up stops at the fixed target or after three published slices
   }
 });
 
-test("the next current phase reloads the root and independently reads state before publication", async (t) => {
-  for (const corruptState of [false, true]) {
-    await t.test(corruptState ? "corrupted state" : "unchanged state", async (t) => {
+test("a wrong end-block hint preserves the range, even when its lookup forces RPC fallback", async (t) => {
+  let expectedRoots;
+  for (const rejectHint of [false, true]) {
+    await t.test(rejectHint ? "hint lookup unavailable" : "hint lookup yields an early block", async (t) => {
+      const { admittedConfiguration, configuration, store, makeReader, makeRpc, swap } = await operationFixture(t);
+      await runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [makeRpc(30)], store });
+      const logs = [swap(configuration.bases[0], { blockNumber: originBlock + 104n })];
+      const endpoint = () => {
+        const rpc = makeRpc(165, { logs });
+        const block = rpc.block.bind(rpc);
+        rpc.block = (number) => {
+          const observed = block(number);
+          const offset = number - originBlock - 45n;
+          return offset <= 0n ? observed : {
+            ...observed, timestampSeconds: rpc.originSeconds + 45 * 60 + Number(offset) * 15,
+          };
+        };
+        return rpc;
+      };
+      const upstream = endpoint();
+      const alternate = endpoint();
+      const guessedBlock = `0x${(originBlock + 60n).toString(16)}`;
+      const primaryReads = [];
+      const fallbackReads = [];
+      const respondToLogs = (envelope, result) => Response.json({ ...envelope, result });
+      const primary = httpRpc(upstream, respondToLogs, {
+        rejectHeader(selector) {
+          primaryReads.push(selector);
+          if (rejectHint && selector === guessedBlock) {
+            return new Response(null, { status: 520, headers: { "retry-after": "120" } });
+          }
+        },
+      });
+      const fallback = httpRpc(alternate, respondToLogs, {
+        rejectHeader: (selector) => { fallbackReads.push(selector); },
+      });
+      const result = await runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [primary, fallback], store });
+      const offsets = [[30n, 44n], [45n, 104n], [105n, 164n]];
+      assert.deepEqual([...upstream.logRequests, ...alternate.logRequests].map(({ fromBlock, toBlock }) => (
+        [fromBlock - originBlock, toBlock - originBlock]
+      )), offsets);
+      assert.equal(primaryReads.filter((selector) => selector === guessedBlock).length, 1);
+      assert.deepEqual(result.phases.map(({ selectedEndpointIndex }) => selectedEndpointIndex), rejectHint ? [0, 1, 1] : [0, 0, 0]);
+      if (rejectHint) {
+        assert.equal(primaryReads.at(-1), guessedBlock);
+        assert.ok(!fallbackReads.includes(guessedBlock));
+      }
+      const roots = result.phases.map(({ root }) => root);
+      expectedRoots ??= roots;
+      assert.deepEqual(roots, expectedRoots);
+      assert.deepEqual((await makeReader().selectedRoot()).identity, roots.at(-1));
+    });
+  }
+});
+
+test("publication checks each state Range once after selecting a root and before cleanup", async (t) => {
+  for (const corrupt of [false, true]) {
+    await t.test(corrupt ? "first Range corrupt" : "all Ranges intact", async (t) => {
+      const { admittedConfiguration, changed, input, previous, store, makeReader, makeRpc } = await repairFixture(t);
+      const repair = () => runMarketDataRepairOperation({ ...input, rpcClients: [makeRpc(45, { logs: [changed] })] });
+      const write = store.writeMarketDataAsset.bind(store);
+      const read = store.readMarketDataAsset.bind(store);
+      const remove = store.removeMarketDataAsset.bind(store);
+      const reads = [];
+      const deletes = [];
+      let candidate;
+      let candidateRoot;
+      store.writeMarketDataAsset = async (identity, bytes) => {
+        await write(identity, bytes);
+        if (!identity.assetName.startsWith("root-s")) return;
+        candidate = identity;
+        candidateRoot = decodeArtifact(bytes, maximumBytes).value;
+      };
+      const matches = (reference, identity, range) => reference.assetSha256 === identity.sha256
+        && range?.from === reference.from && range?.until === reference.until;
+      store.readMarketDataAsset = async (identity, range) => {
+        const bytes = await read(identity, range);
+        if (candidate === undefined || deletes.length > 0) return bytes;
+        reads.push({ identity, range });
+        if (corrupt && Object.values(candidateRoot.baseCurrencies).some((reference) => matches(reference, identity, range))) {
+          return Buffer.alloc(bytes.length);
+        }
+        return bytes;
+      };
+      store.removeMarketDataAsset = async (identity, options) => {
+        await remove(identity, options);
+        deletes.push(identity);
+      };
+
+      if (corrupt) {
+        await assert.rejects(repair(), { name: "StoredDataIntegrityError" });
+        assert.deepEqual(deletes, []);
+        const pending = await store.readMarketDataPublication();
+        assert.equal(pending.status, "uploaded");
+        const { value: record } = decodeArtifact(pending.bytes, maximumBytes);
+        assert.deepEqual(record.nextRoot, candidate);
+        store.readMarketDataAsset = read;
+        assert.deepEqual(await recoverMarketDataPublication({ admittedConfiguration, maximumBytes, store }), { status: "next_selected" });
+        assert.deepEqual(deletes, [...record.supersededAssets, pending.identity]);
+      } else {
+        assert.equal((await repair()).phases[0].status, "published");
+        const stateReferences = Object.values(candidateRoot.baseCurrencies);
+        for (const reference of stateReferences) {
+          assert.equal(reads.filter(({ identity, range }) => matches(reference, identity, range)).length, 1);
+        }
+      }
+      assert.equal(reads.filter(({ identity, range }) => identity.assetName === candidate.assetName && range == null).length, 1);
+      assert.deepEqual(candidateRoot.currentUntil, previous.root.currentUntil);
+      assert.deepEqual((await makeReader().selectedRoot()).identity, candidate);
+      assert.equal((await store.readMarketDataPublication()).status, "absent");
+    });
+  }
+});
+
+test("public root verification protects the publication record during publish and recovery", async (t) => {
+  for (const failure of ["root unavailable", "authenticated listing behind", "public listing behind", "public catalog unavailable"]) {
+    await t.test(failure, async (t) => {
+      const { admittedConfiguration, configuration, makeRpc, swap } = await operationFixture(t);
+      const base = configuration.bases[0];
+      const repair = {
+        baseCurrencyAddress: base.baseCurrencyAddress,
+        poolId: base.poolId,
+        fromBlock: (originBlock + 30n).toString(),
+        fromTimestamp: "2026-08-27T00:30:00.000Z",
+        untilBlock: (originBlock + 45n).toString(),
+        untilTimestamp: "2026-08-27T00:45:00.000Z",
+      };
+      const github = new FakeGitHub();
+      const catalogTag = "market-data-catalog";
+      const publicReads = [];
+      const events = [];
+      const capture = (line) => events.push(JSON.parse(line.slice("market_data_diagnostic ".length)));
+      setDiagnosticSink(capture);
+      t.after(() => setDiagnosticSink(null));
+      let elapsed = 0;
+      t.mock.method(performance, "now", () => elapsed);
+      let publicCatalogReads = 0;
+      let nextRoot;
+      let fault;
+      const makeStore = () => new GitHubReleaseStore({
+        repository: "owner/index", token: "fixture-token", maximumArtifactBytes: maximumBytes, userAgent: "offline-test",
+        fetchImplementation: async (target, init) => {
+          const url = new URL(target);
+          const headers = new Headers(init.headers);
+          const authenticated = headers.has("authorization");
+          const response = await github.fetch(target, init);
+          if (url.hostname === "github.com" && response.ok) {
+            assert.equal(authenticated, false);
+            const name = url.pathname.split("/").at(-1);
+            publicReads.push(name);
+            if (fault === "root unavailable" && name === nextRoot) {
+              elapsed += 37;
+              return new Response(null, { status: 404 });
+            }
+            const range = headers.get("range");
+            if (range === null) return response;
+            elapsed += 1;
+            const [, from, until] = range.match(/^bytes=(\d+)-(\d+)$/u).map(Number);
+            const bytes = Buffer.from(await response.arrayBuffer());
+            return new Response(bytes.subarray(from, until + 1), {
+              status: 206, headers: { "content-range": `bytes ${from}-${until}/${bytes.byteLength}` },
+            });
+          }
+          if (!authenticated && url.pathname.endsWith(`/tags/${catalogTag}`)) {
+            if (fault === "public catalog unavailable") return new Response(null, { status: 404 });
+            const responseHeaders = new Headers(response.headers);
+            responseHeaders.set("x-ratelimit-remaining", String(59 - publicCatalogReads++));
+            responseHeaders.set("x-fixture-private", "do-not-log-this-header");
+            return new Response(response.body, { headers: responseHeaders, status: response.status });
+          }
+          const catalogId = github.releases.get(catalogTag)?.id;
+          if (url.pathname === `/repos/owner/index/releases/${catalogId}/assets`
+            && init.method === "GET" && (authenticated ? fault === "authenticated listing behind" : fault === "public listing behind")) {
+            return Response.json((await response.json()).filter(({ name }) => name !== nextRoot));
+          }
+          return response;
+        },
+      });
+      const store = makeStore();
+      const initialRpc = makeRpc(45, { logs: [swap(base)] });
+      const getLogs = initialRpc.getLogs.bind(initialRpc);
+      initialRpc.getLogs = async (range) => {
+        elapsed += 17;
+        return getLogs(range);
+      };
+      await runMarketDataCollectOperation({
+        admittedConfiguration, store, rpcClients: [initialRpc],
+      });
+      assert.ok(publicCatalogReads > 1);
+      assert.deepEqual(events.filter(({ event }) => event === "github_public_catalog_rate_limit"), [
+        { event: "github_public_catalog_rate_limit", status: 200, remaining: "59" },
+      ]);
+      for (const { stageDurations } of events.filter(({ event, status }) => event === "phase_finished" && status === "published")) {
+        assert.equal(stageDurations.collectionMilliseconds, 17);
+        assert.ok(Number.isInteger(stageDurations.recordingMilliseconds));
+        assert.ok(Number.isInteger(stageDurations.prewriteVerificationMilliseconds));
+        assert.ok(stageDurations.publicVerificationMilliseconds > 0);
+      }
+      const makeReader = (store) => createMarketDataReader({ configuration, maximumBytes, store });
+      const previous = await makeReader(store).selection();
+      const mutationCount = () => github.requests.filter(({ method }) => method === "POST" || method === "DELETE").length;
+      const deleteCount = () => github.requests.filter(({ method }) => method === "DELETE").length;
+      const assets = () => [...github.releases.values()].flatMap(({ assets }) => [...assets.values()]);
+      const deletesBefore = deleteCount();
+      const write = store.writeMarketDataAsset.bind(store);
+      store.writeMarketDataAsset = async (identity, bytes) => {
+        await write(identity, bytes);
+        if (!identity.assetName.startsWith("root-s")) return;
+        nextRoot = identity.assetName;
+        fault = failure;
+        if (failure !== "root unavailable") throw new Error("Interrupted after root upload.");
+      };
+      const repairRpc = makeRpc(45, { logs: [swap(base, { quoteAmountRaw: 2_000_000n })] });
+      await assert.rejects(runMarketDataRepairOperation({ admittedConfiguration, store, repair, rpcClients: [repairRpc] }),
+        failure === "root unavailable" ? { reason: "not_found" } : /Interrupted after root upload/u);
+      if (failure === "root unavailable") {
+        const failedPhase = events.find(({ event }) => event === "phase_failed");
+        assert.equal(failedPhase.stageDurations.publicVerificationMilliseconds, 37);
+      }
+      assert.equal(deleteCount(), deletesBefore);
+      const pending = await store.readMarketDataPublication();
+      assert.equal(pending.status, "uploaded");
+      const { value: record } = decodeArtifact(pending.bytes, maximumBytes);
+      assert.ok(assets().some(({ name }) => name === record.previousRoot.assetName));
+      const before = assets().map(({ name, digest }) => [name, digest]);
+      const mutationsBefore = mutationCount();
+      const recoveryStore = makeStore();
+      const blockedRpc = makeRpc(50);
+      blockedRpc.verifyChain = () => assert.fail("Unresolved publication must stop before RPC preparation.");
+      events.length = 0;
+      setDiagnosticSink(capture);
+      await assert.rejects(runMarketDataCollectOperation({ admittedConfiguration, store: recoveryStore, rpcClients: [blockedRpc] }),
+        failure.includes("unavailable") ? { reason: "not_found" } : { name: "StoredDataIntegrityError" });
+      if (failure === "public catalog unavailable") {
+        assert.deepEqual(events.filter(({ event }) => event === "github_public_catalog_rate_limit"), [
+          { event: "github_public_catalog_rate_limit", status: 404, remaining: null },
+        ]);
+      }
+      assert.equal(mutationCount(), mutationsBefore);
+      assert.deepEqual(assets().map(({ name, digest }) => [name, digest]), before);
+      assert.deepEqual((await recoveryStore.readMarketDataPublication()).bytes, pending.bytes);
+
+      fault = undefined;
+      publicReads.length = 0;
+      const requestStart = github.requests.length;
+      const ids = new Map(assets().map(({ name, id }) => [name, id]));
+      const completed = await runMarketDataRepairOperation({
+        admittedConfiguration, store: recoveryStore, repair, rpcClients: [blockedRpc],
+      });
+      assert.deepEqual(completed, { phases: [], recovery: { status: "next_selected" } });
+      const recoveryRequests = github.requests.slice(requestStart);
+      assert.ok(!recoveryRequests.some(({ method }) => method === "POST"));
+      assert.deepEqual(recoveryRequests.filter(({ method }) => method === "DELETE").map(({ target }) => (
+        Number(new URL(target).pathname.split("/").at(-1))
+      )), [...record.supersededAssets, pending.identity].map(({ assetName }) => ids.get(assetName)));
+      assert.equal(publicReads.filter((name) => name === nextRoot).length, 1);
+      assert.ok(publicReads.some((name) => name.startsWith("index-")));
+      const selected = await makeReader(recoveryStore).selection();
+      assert.deepEqual(selected.identity, record.nextRoot);
+      assert.deepEqual(selected.projection, previous.projection);
+      assert.equal((await recoveryStore.readMarketDataPublication()).status, "absent");
+    });
+  }
+});
+
+test("the next current phase reuses recording inputs and independently verifies them before publication", async (t) => {
+  for (const corruption of [null, "state", "day"]) {
+    await t.test(corruption === null ? "intact members" : `corrupted ${corruption}`, async (t) => {
       const { admittedConfiguration, store, makeReader, makeRpc } = await operationFixture(t);
       const collect = (rpc) => runMarketDataCollectOperation({ admittedConfiguration, rpcClients: [rpc], store });
       await collect(makeRpc(30));
@@ -473,8 +742,15 @@ test("the next current phase reloads the root and independently reads state befo
       let finishedPhases = 0;
       let preparingNext = false;
       let stateReference;
+      let monthReference;
+      let dayReference;
       let writtenRoot;
       let corruptedReads = 0;
+      let monthReadsBeforeWrite = 0;
+      let dayReadsBeforeWrite = 0;
+      let nextWriteStarted = false;
+      const matches = (reference, identity, range) => reference !== undefined && range != null
+        && identity.sha256 === reference.assetSha256 && range.from === reference.from && range.until === reference.until;
       rpc.verifyChain = (...args) => {
         preparingNext = false;
         return verifyChain(...args);
@@ -485,15 +761,24 @@ test("the next current phase reloads the root and independently reads state befo
           if (range != null) rangesBetweenPhases += 1;
           else if (identity.assetName.startsWith("root-s")) rootsBetweenPhases.push(identity.assetName);
         }
-        if (corruptState && finishedPhases === 1 && identity.sha256 === stateReference.assetSha256
-          && range?.from === stateReference.from && range.until === stateReference.until) {
-          corruptedReads += 1;
-          return Buffer.alloc(bytes.length);
+        if (finishedPhases === 0) {
+          if (matches(stateReference, identity, range)) monthReference = decodeArtifact(bytes, maximumBytes).value.months[0];
+          if (matches(monthReference, identity, range)) dayReference = decodeArtifact(bytes, maximumBytes).value.days[0];
+        }
+        if (finishedPhases === 1 && !nextWriteStarted) {
+          if (matches(monthReference, identity, range)) monthReadsBeforeWrite += 1;
+          if (matches(dayReference, identity, range)) dayReadsBeforeWrite += 1;
+          if ((corruption === "state" && matches(stateReference, identity, range))
+            || (corruption === "day" && matches(dayReference, identity, range))) {
+            corruptedReads += 1;
+            return Buffer.alloc(bytes.length);
+          }
         }
         return bytes;
       };
       store.writeMarketDataAsset = async (identity, bytes) => {
-        if (corruptState) assert.equal(finishedPhases, 0, "The next phase must stop before writing.");
+        if (corruption !== null) assert.equal(finishedPhases, 0, "The next phase must stop before writing.");
+        if (finishedPhases === 1) nextWriteStarted = true;
         if (identity.assetName.startsWith(`root-s${nextSequence}-`)) {
           stateReference = Object.values(decodeArtifact(bytes, maximumBytes).value.baseCurrencies)[0];
           writtenRoot = identity;
@@ -501,20 +786,24 @@ test("the next current phase reloads the root and independently reads state befo
         return write(identity, bytes);
       };
       store.removeMarketDataAsset = async (identity, options) => {
-        if (corruptState) assert.equal(finishedPhases, 0, "The next phase must stop before deleting.");
+        if (corruption !== null) assert.equal(finishedPhases, 0, "The next phase must stop before deleting.");
         await remove(identity, options);
         if (identity.assetName === "publication.json.gz") {
           finishedPhases += 1;
           preparingNext = true;
         }
       };
-      if (corruptState) {
+      if (corruption !== null) {
         await assert.rejects(collect(rpc), { name: "StoredDataIntegrityError" });
         assert.equal(corruptedReads, 1);
         assert.equal(rpc.logRequests.length, 2);
         assert.deepEqual((await makeReader().selectedRoot()).identity, writtenRoot);
       } else {
         assert.equal((await collect(rpc)).phases.filter(({ status }) => status === "published").length, 3);
+      }
+      if (corruption !== "state") {
+        assert.equal(monthReadsBeforeWrite, 1);
+        assert.equal(dayReadsBeforeWrite, 1);
       }
       assert.equal(rangesBetweenPhases, 0);
       assert.ok(rootsBetweenPhases.includes(writtenRoot.assetName));
