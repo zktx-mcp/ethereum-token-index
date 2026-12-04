@@ -67,7 +67,12 @@ the default endpoint when the repository secret `INDEX_RPC_URL` is unset.
 Set that secret to use an approved endpoint that contains a credential. The
 workflow runs scheduled collection and accepts manual collection or repair,
 publishing to this Ethereum repository's Releases.
-To check archive freshness, read the selected root's `currentUntil`.
+The workflow uses its own `GITHUB_TOKEN` for internal catalog reads and writes.
+Public root and candle downloads remain unauthenticated. If the unauthenticated
+catalog reaches its primary rate limit, a verified publication can complete
+while cleanup waits. Action logs record the authenticated catalog's rate limit
+and the published `currentUntil`. To check public freshness, read
+`currentUntil` from the publicly selected root.
 
 ## Add another chain
 
@@ -91,9 +96,11 @@ the selected assets and writes the root last.
 
 To resume a pending manual repair before root selection, use the recorded
 asset, PoolId, exact block and UTC bounds, and the same market configuration.
-An incompatible request preserves the pending publication. If the repair's
-next root is already selected and the publication record remains, retrying
-the same repair completes cleanup without another RPC read or publication.
+An incompatible request preserves the pending publication. On GitHub
+Actions, use Re-run on the same workflow run to resume it. Once that repair's
+root is selected, its retained record lets the re-run resume cleanup without
+another RPC read or publication. Dispatch a new run to repair the same range
+again.
 
 Canonical 1-minute candles contain exact rational OHLC in USDC per whole base
 token, raw volumes on both sides, trade count and first and last Swap
